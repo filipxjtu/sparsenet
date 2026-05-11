@@ -15,6 +15,7 @@ class HammingCodebook(nn.Module):
 
     update()                        — called each training batch
     hamming_distance_all_classes()  — returns (B, C) distances for OSR scoring
+    nearest_prototype()             — returns (B, D) closest soft prototype
     convergence_stats()             — diagnostics
     """
 
@@ -109,6 +110,28 @@ class HammingCodebook(nn.Module):
 
         hdist  = (term_a + term_b - 2.0 * cross).clamp(0.0, 1.0)   # (B, C, k)
         return hdist.min(dim=-1).values                               # (B, C)
+
+    # ------------------------------------------------------------------
+    @torch.no_grad()
+    def nearest_prototype(self, masks: torch.Tensor) -> torch.Tensor:
+        """
+        For each mask return the soft prototype closest in Hamming distance.
+        Returns (B, D) — used as the SAE reconstruction target so the SAE
+        learns to project onto prototype space rather than noisy inputs.
+        """
+        B, D    = masks.size()
+        C, k, _ = self.prototypes_soft.shape
+        mb      = masks.float()
+
+        bp      = self._binary()                                          # (C, k, D)
+        term_a  = mb.mean(dim=1, keepdim=True).unsqueeze(2)              # (B, 1, 1)
+        term_b  = bp.mean(dim=-1).unsqueeze(0)                           # (1, C, k)
+        cross   = torch.einsum("bd,ckd->bck", mb, bp) / D               # (B, C, k)
+        hdist   = (term_a + term_b - 2.0 * cross).clamp(0.0, 1.0)      # (B, C, k)
+
+        flat_dist = hdist.view(B, C * k)                                  # (B, C*k)
+        flat_soft = self.prototypes_soft.view(C * k, D)                   # (C*k, D)
+        return flat_soft[flat_dist.argmin(dim=1)]                         # (B, D)
 
     # ------------------------------------------------------------------
     @torch.no_grad()

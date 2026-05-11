@@ -30,21 +30,21 @@ def main():
     # ── hyperparameters ──────────────────────────────────────────────────
     # Override any default here; leave as None to use HParams defaults.
     hparams = HParams(
-        lr              = 1e-3,
-        weight_decay    = 1e-4,
-        epochs          = n_epochs,
-        batch_size      = 32,
-        lambda_supcon   = 0.1,
-        lambda_sae      = 0.1,
-        sae_dict_size   = 512,
-        sae_top_k       = 32,
-        sae_lambda_l1   = 1e-3,
-        num_classes     = 10,
-        branch_dim      = 128,
-        fingerprint_dim = 256,
-        cosine_scale    = 16.0,
-        stochastic_depth= 0.10,
-        device          = "auto",
+        lr=1e-3,
+        weight_decay=1e-4,
+        epochs=n_epochs,
+        batch_size=32,
+        lambda_supcon=0.1,
+        lambda_sae=0.1,
+        k_prototypes=4,  # SAE dict_size = num_classes × k_prototypes = 40
+        sae_top_k=None,  # None → dict_size // 5 = 8
+        sae_lambda_l1=1e-3,
+        num_classes=10,
+        branch_dim=128,
+        fingerprint_dim=256,
+        cosine_scale=16.0,
+        stochastic_depth=0.10,
+        device="auto",
     )
 
     for seed in seeds:

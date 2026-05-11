@@ -19,10 +19,11 @@ class HParams:
     lambda_supcon: float = 0.1   # CE + λ_s · SupCon + λ_sae · SAE
     lambda_sae:    float = 0.1   # weight on total SAE loss (recon + λ_l1·sparsity)
 
-    # ── SAE architecture ──────────────────────────────────────
-    sae_dict_size: int   = 512   # number of atoms  (should be > fingerprint_dim)
-    sae_top_k:     int   = 32    # atoms active per sample
-    sae_lambda_l1: float = 1e-3  # sparsity weight inside SAE.loss()
+    # ── SAE / Codebook ────────────────────────────────────────
+    # dict_size = num_classes × k_prototypes  (principled, not arbitrary)
+    k_prototypes:  int            = 4     # prototype slots per class
+    sae_top_k:     Optional[int]  = None  # active atoms per sample; None → dict_size // 5
+    sae_lambda_l1: float          = 1e-3  # sparsity weight inside SAE.loss()
 
     # ── model ─────────────────────────────────────────────────
     num_classes:     int   = 10

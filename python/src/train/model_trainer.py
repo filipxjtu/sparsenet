@@ -9,7 +9,7 @@ import torch.nn as nn
 
 from ..analysis   import generate_confusion_outputs, plot_cnn_feature_embedding
 from ..dataio     import load_artifact
-from ..models     import SparseNet, SparseAutoencoder, SimpleCNN
+from ..models     import SparseNet, SparseAutoencoder, HammingCodebook, SimpleCNN
 from ..preprocessing import build_feature_tensor, split_dataset
 from ..train      import train_one_epoch, evaluate, HParams
 from ..utils      import (create_train_loader, create_eval_loader,
@@ -88,7 +88,7 @@ def train_model(
     val_loader   = create_eval_loader(val_set,   hparams.batch_size, device)
     test_loader  = create_eval_loader(test_set,  hparams.batch_size, device)
 
-    # ── model + SAE ──────────────────────────────────────────────────────
+    # ── model ─────────────────────────────────────────────────────────────
     model_cls = MODEL_REGISTRY[model_name]
 
     if model_name == "sparse_net":
@@ -103,20 +103,41 @@ def train_model(
     else:
         model = model_cls(num_classes=hparams.num_classes).to(device)
 
-    sae = SparseAutoencoder(
-        input_dim  = hparams.fingerprint_dim,
-        dict_size  = hparams.sae_dict_size,
-        top_k      = hparams.sae_top_k,
-        lambda_l1  = hparams.sae_lambda_l1,
-    ).to(device)
+    # ── SAE + Codebook (SparseNet only) ──────────────────────────────────
+    use_sparse = (model_name == "sparse_net")
+
+    sae = codebook = None
+    if use_sparse:
+        sae = SparseAutoencoder(
+            input_dim    = hparams.fingerprint_dim,
+            num_classes  = hparams.num_classes,
+            k_prototypes = hparams.k_prototypes,
+            top_k        = hparams.sae_top_k,
+            lambda_l1    = hparams.sae_lambda_l1,
+        ).to(device)
+
+        codebook = HammingCodebook(
+            num_classes  = hparams.num_classes,
+            code_dim     = hparams.fingerprint_dim,
+            k            = hparams.k_prototypes,
+        ).to(device)
+
+        dict_size = hparams.num_classes * hparams.k_prototypes
+        top_k_eff = sae.top_k
+        print(f"SAE  : dict_size={dict_size} ({hparams.num_classes}×{hparams.k_prototypes})"
+              f"  top_k={top_k_eff}")
+        print(f"Codebook : {hparams.num_classes} classes × {hparams.k_prototypes} prototypes\n")
 
     # ── losses + optimiser ───────────────────────────────────────────────
     criterion_ce     = nn.CrossEntropyLoss(label_smoothing=0.1)
     criterion_supcon = SupConLoss(temperature=0.1).to(device)
 
-    # Single optimiser covers both backbone and SAE
+    opt_params = list(model.parameters())
+    if sae is not None:
+        opt_params += list(sae.parameters())
+
     optimizer = torch.optim.Adam(
-        list(model.parameters()) + list(sae.parameters()),
+        opt_params,
         lr=hparams.lr,
         weight_decay=hparams.weight_decay,
     )
@@ -136,23 +157,23 @@ def train_model(
         "epochs":      [],
     }
 
-    best_val_acc = 0.0
-    best_model_state = None
-    best_sae_state   = None
+    best_val_acc        = 0.0
+    best_model_state    = None
+    best_sae_state      = None
+    best_codebook_state = None
 
     for epoch in range(1, hparams.epochs + 1):
 
-        # SimpleCNN doesn't use SAE during training — guard here
-        if model_name == "sparse_net":
+        if use_sparse:
             t_loss, t_ce, t_supcon, t_sae = train_one_epoch(
                 model, train_loader, optimizer,
                 criterion_ce, criterion_supcon, sae,
                 device,
                 lambda_supcon=hparams.lambda_supcon,
                 lambda_sae=hparams.lambda_sae,
+                codebook=codebook,
             )
         else:
-            # Fallback: plain CE + SupCon for SimpleCNN baseline
             t_loss, t_ce, t_supcon, t_sae = _train_simple(
                 model, train_loader, optimizer,
                 criterion_ce, criterion_supcon,
@@ -166,8 +187,12 @@ def train_model(
             best_val_acc    = val_acc
             best_model_state = {k: v.cpu().clone()
                                 for k, v in model.state_dict().items()}
-            best_sae_state   = {k: v.cpu().clone()
-                                for k, v in sae.state_dict().items()}
+            if sae is not None:
+                best_sae_state = {k: v.cpu().clone()
+                                  for k, v in sae.state_dict().items()}
+            if codebook is not None:
+                best_codebook_state = {k: v.cpu().clone()
+                                       for k, v in codebook.state_dict().items()}
 
         if epoch == 1 or epoch % 5 == 0:
             print(
@@ -191,7 +216,10 @@ def train_model(
 
     # ── restore best ─────────────────────────────────────────────────────
     model.load_state_dict(best_model_state)
-    sae.load_state_dict(best_sae_state)
+    if sae is not None:
+        sae.load_state_dict(best_sae_state)
+    if codebook is not None:
+        codebook.load_state_dict(best_codebook_state)
 
     # ── test evaluation ───────────────────────────────────────────────────
     test_loss, test_acc = evaluate(model, test_loader, criterion_ce, device)
@@ -223,11 +251,19 @@ def train_model(
     model_ckpt = prepare_unique_file(
         ckpt_dir, f"{model_name}_seed{seed}_n{n_per_class}.pt"
     )
-    sae_ckpt = prepare_unique_file(
-        ckpt_dir, f"{model_name}_sae_seed{seed}_n{n_per_class}.pt"
-    )
     torch.save(best_model_state, model_ckpt)
-    torch.save(best_sae_state,   sae_ckpt)
+
+    if use_sparse:
+        sae_ckpt = prepare_unique_file(
+            ckpt_dir, f"{model_name}_sae_seed{seed}_n{n_per_class}.pt"
+        )
+        codebook_ckpt = prepare_unique_file(
+            ckpt_dir, f"{model_name}_codebook_seed{seed}_n{n_per_class}.pt"
+        )
+        torch.save(best_sae_state,      sae_ckpt)
+        torch.save(best_codebook_state, codebook_ckpt)
+        print(f"SAE ckpt      : {sae_ckpt}")
+        print(f"Codebook ckpt : {codebook_ckpt}")
 
     # ── save training log ────────────────────────────────────────────────
     log_dir = project_root / "artifacts" / "logs" / "training"
@@ -239,7 +275,6 @@ def train_model(
         json.dump(metrics_log, f, indent=2)
 
     print(f"\nModel ckpt : {model_ckpt}")
-    print(f"SAE ckpt   : {sae_ckpt}")
     print(f"Log        : {log_path}")
     print(f"Figures    : {fig_dir}")
 
@@ -247,7 +282,7 @@ def train_model(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Fallback loop for SimpleCNN (no mask, no SAE)
+# Fallback loop for SimpleCNN (no mask, no SAE, no codebook)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _train_simple(
@@ -268,8 +303,8 @@ def _train_simple(
         optimizer.zero_grad()
 
         logits = model(x_stft, x_iq)
-        z      = model.extract_embedding(x_stft, x_iq)
-        z      = torch.nn.functional.normalize(z, p=2, dim=1)
+        z      = torch.nn.functional.normalize(
+                     model.extract_embedding(x_stft, x_iq), p=2, dim=1)
 
         ce_loss     = criterion_ce(logits, y)
         supcon_loss = criterion_supcon(z, y)

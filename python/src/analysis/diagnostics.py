@@ -28,11 +28,15 @@ BLUE_II = {
 @torch.no_grad()
 def _collect(model, loader, device, sae=None, codebook=None):
     """
-    Single forward pass collector for SparseNet.
+    Single forward pass collector.
 
-    Calls model(x_stft, x_iq, return_mask=True) → (logits, fp, mask).
+    For SparseNet: calls model(x_stft, x_iq, return_mask=True) → (logits, fp, mask).
+    For SimpleCNN (or any model that ignores return_mask and returns a plain tensor):
+      falls back to model(x_stft, x_iq) + extract_embedding for the fp; mask = None.
+
     OSR score = SAE recon error  +  min Hamming distance to nearest prototype.
     Either sae or codebook can be None; score accumulates whatever is present.
+    If mask is None (SimpleCNN) the OSR score is always zero.
 
     Returns dict:
         y_true, y_pred, y_scores   — classification
@@ -47,12 +51,19 @@ def _collect(model, loader, device, sae=None, codebook=None):
         x_stft = x_stft.to(device)
         x_iq   = x_iq.to(device)
 
-        logits, fp, mask = model(x_stft, x_iq, return_mask=True)
+        out = model(x_stft, x_iq, return_mask=True)
+        if isinstance(out, tuple):
+            logits, fp, mask = out
+        else:
+            # Model doesn't produce a mask (e.g. SimpleCNN)
+            logits = out
+            fp     = model.extract_embedding(x_stft, x_iq)
+            mask   = None
 
         score = torch.zeros(logits.size(0), device=device)
-        if sae is not None:
+        if sae is not None and mask is not None:
             score = score + sae.reconstruction_error(mask)
-        if codebook is not None:
+        if codebook is not None and mask is not None:
             score = score + codebook.hamming_distance_all_classes(mask).min(dim=1).values
 
         acc["y_true"].append(y.numpy())
@@ -62,7 +73,6 @@ def _collect(model, loader, device, sae=None, codebook=None):
         acc["osr_score"].append(score.cpu().numpy())
 
     return {k: np.concatenate(v) for k, v in acc.items()}
-
 
 def _tsne(embeddings: np.ndarray) -> np.ndarray:
     return TSNE(n_components=2, perplexity=30,

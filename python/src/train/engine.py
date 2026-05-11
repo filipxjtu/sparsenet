@@ -15,13 +15,21 @@ def train_one_epoch(
         device:           torch.device,
         lambda_supcon:    float = 0.1,
         lambda_sae:       float = 0.1,
+        codebook:         nn.Module | None = None,
 ) -> tuple[float, float, float, float]:
     """
     Unified single-phase training loop: CE + SupCon + SAE reconstruction.
 
     One forward pass per batch via return_mask=True + return_supcon=True.
-    The SAE loss flows back through the mask into FusedDRSN, reinforcing
-    structured sparse codes alongside the classifier signal.
+
+    Codebook update order (critical):
+      1. Forward pass  → mask
+      2. codebook.update(mask, y)   — refreshes prototypes for this batch
+      3. sae.loss(mask, codebook)   — SAE targets the just-updated prototypes
+      4. optimizer.step()           — updates backbone + SAE weights
+
+    This ordering ensures the SAE always targets the most current prototype
+    estimate and eliminates the 1-epoch lag that would arise from reversed order.
 
     Returns
     -------
@@ -50,7 +58,12 @@ def train_one_epoch(
 
         ce_loss     = criterion_ce(logits, y)
         supcon_loss = criterion_supcon(z, y)
-        sae_loss, _ = sae.loss(mask)
+
+        # Codebook update MUST precede SAE loss so SAE targets the freshest prototypes
+        if codebook is not None:
+            codebook.update(mask.detach(), y)
+
+        sae_loss, _ = sae.loss(mask, codebook=codebook)
 
         loss = ce_loss + lambda_supcon * supcon_loss + lambda_sae * sae_loss
         loss.backward()
