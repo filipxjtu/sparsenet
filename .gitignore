@@ -1,0 +1,50 @@
+# Data Artifacts
+# ==============================
+artifacts/datasets/
+artifacts/checkpoints/
+artifacts/logs/
+
+
+
+# Generated Reports
+reports/statistical/
+reports/validations/
+reports/figures/
+reports/archituctural
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.ipynb_checkpoints/
+
+# Virtual Environments
+env/
+venv/
+.venv/
+
+specs/v1_specs
+specs/
+
+contracts/
+
+configs/
+
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+
+# MATLAB
+*.asv
+
+.tmp.driveupload
+.tmp.drivedownload
+
+# Windows
+desktop.ini
